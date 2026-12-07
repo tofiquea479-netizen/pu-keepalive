@@ -58,11 +58,17 @@ jobs:
           PU_TOKEN: ${{ secrets.PU_GH_TOKEN }}
         run: |
           set -u
-          # Port visibility resets to "private" whenever the codespace restarts.
-          curl -s -m 30 -X PATCH -H "Authorization: bearer $PU_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/user/codespaces/$CS_NAME/ports/8080" \
-            -d '{"visibility":"public"}' -o /dev/null -w "  port 8080 -> %{http_code}\n" || true
+          # Port visibility resets to "private" whenever the codespace restarts, and the
+          # REST API has no working endpoint for it (it answers 404). The `gh` CLI uses
+          # the GraphQL API and does work, and it is preinstalled on the runner.
+          export GH_TOKEN="$PU_TOKEN"
+          for attempt in 1 2 3; do
+            out=$(gh codespace ports visibility 8080:public -c "$CS_NAME" 2>&1) && {
+              echo "  port 8080 -> public ($attempt)"; break; }
+            echo "  gh attempt $attempt: $(echo "$out" | tail -1 | cut -c1-100)"
+            sleep 15
+          done
+          gh codespace ports -c "$CS_NAME" 2>&1 | tail -3 || true
 
           for i in $(seq 1 24); do
             code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$SITE/login" || echo 000)
