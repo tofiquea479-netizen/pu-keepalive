@@ -10,47 +10,64 @@ on:
 
 permissions: {}
 
+env:
+  CS_NAME: personal-university-964wwpvqpq66cxv96
+  SITE: https://personal-university-964wwpvqpq66cxv96-8080.app.github.dev
+
 jobs:
   wake:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
-      - name: Check the site, wake the codespace if it is asleep
+      - name: Start the codespace if it is asleep
         env:
           PU_TOKEN: ${{ secrets.PU_GH_TOKEN }}
-          CS_NAME: personal-university-964wwpvqpq66cxv96
-          SITE: https://personal-university-964wwpvqpq66cxv96-8080.app.github.dev
         run: |
           set -u
           code=$(curl -s -o /dev/null -m 25 -w '%{http_code}' "$SITE/login" || echo 000)
           echo "site status: $code"
-
           if [ "$code" = "200" ]; then
             echo "Classroom is awake — nothing to do."
             exit 0
           fi
-
-          echo "Site is not answering ($code). Asking GitHub to start the codespace…"
+          echo "Asleep or not answering ($code). Asking GitHub to start it…"
           for attempt in 1 2 3; do
             state=$(curl -s -m 20 -H "Authorization: bearer $PU_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/user/codespaces/$CS_NAME" \
               | python3 -c "import sys,json;print(json.load(sys.stdin).get('state','?'))" 2>/dev/null || echo '?')
             echo "  state: $state"
-            if [ "$state" = "Available" ]; then break; fi
+            [ "$state" = "Available" ] && break
             curl -s -m 40 -X POST -H "Authorization: bearer $PU_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "https://api.github.com/user/codespaces/$CS_NAME/start" -o /dev/null \
               -w "  start -> %{http_code}\n" || true
             sleep 25
           done
-
-          # wait for it to come up, then confirm the app answers
           for i in $(seq 1 20); do
+            state=$(curl -s -m 20 -H "Authorization: bearer $PU_TOKEN" \
+              "https://api.github.com/user/codespaces/$CS_NAME" \
+              | python3 -c "import sys,json;print(json.load(sys.stdin).get('state','?'))" 2>/dev/null || echo '?')
+            echo "  t=$((i*10))s state=$state"
+            [ "$state" = "Available" ] && break
+            sleep 10
+          done
+
+      - name: Re-publish port 8080 and make sure the app is running
+        env:
+          PU_TOKEN: ${{ secrets.PU_GH_TOKEN }}
+        run: |
+          set -u
+          # Port visibility resets to "private" whenever the codespace restarts.
+          curl -s -m 30 -X PATCH -H "Authorization: bearer $PU_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/user/codespaces/$CS_NAME/ports/8080" \
+            -d '{"visibility":"public"}' -o /dev/null -w "  port 8080 -> %{http_code}\n" || true
+
+          for i in $(seq 1 24); do
             code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$SITE/login" || echo 000)
             echo "  t=$((i*10))s site=$code"
             [ "$code" = "200" ] && { echo "Classroom is back up."; exit 0; }
             sleep 10
           done
-
-          echo "::warning::Codespace started but the app is still not answering the public URL."
+          echo "::warning::Codespace started but the public URL is still not answering."
